@@ -92,7 +92,7 @@ a{color:inherit}
 </section>
 
 <div class="kpis">
-  <div class="kpi"><span>سعر السهم</span><b id="kS">—</b></div>
+  <div class="kpi"><span id="kSl">سعر السهم</span><b id="kS">—</b></div>
   <div class="kpi"><span>علاوة الكول اليوم</span><b id="kC">—</b></div>
   <div class="kpi"><span>علاوة البوت اليوم</span><b id="kP">—</b></div>
   <div class="kpi"><span>نسبة بوت/كول (حجم)</span><b id="kR">—</b></div>
@@ -174,8 +174,16 @@ async function loadLive(t){
     }
     url=j.next_url||null;
   }
-  if(!spot){const atm=out.filter(c=>c.type==='call'&&c.delta).sort((a,b)=>Math.abs(a.delta-.5)-Math.abs(b.delta-.5))[0];spot=atm?atm.k:null}
-  return {chain:out,spot};
+  let est=false;
+  if(!spot){
+    /* no stock quote in the plan: estimate from put-call parity (S = K + C - P) at the strike where call and put are closest, nearest expiry */
+    est=true;const exps=[...new Set(out.map(c=>c.exp))].sort();
+    for(const e of exps){const m={};for(const c of out){const px=c.last||c.px;if(c.exp===e&&px>0)(m[c.k]=m[c.k]||{})[c.type]=px}
+      let best=null;for(const k in m){const r=m[k];if(r.call!=null&&r.put!=null){const d=Math.abs(r.call-r.put);if(!best||d<best.d)best={d,s:+k+r.call-r.put}}}
+      if(best&&best.s>0){spot=best.s;break}}
+    if(!spot){const atm=out.filter(c=>c.type==='call'&&c.delta).sort((a,b)=>Math.abs(a.delta-.5)-Math.abs(b.delta-.5))[0];spot=atm?atm.k:null}
+  }
+  return {chain:out,spot,est};
 }
 
 /* ---------- demo generator (simulated, not market data) ---------- */
@@ -211,7 +219,7 @@ function ingest(chain,first){
   const fresh=[];
   for(const c of chain){
     const pv=S.prev[c.id];S.prev[c.id]=c.vol;
-    if(first||WS.ok||pv==null||c.vol<=pv)continue;
+    if(first||(WS.ok&&WS.n>0)||pv==null||c.vol<=pv)continue;
     const dv=c.vol-pv,prem=dv*(c.last||c.px)*100,sd=side(c);
     const dir=sd===0?0:(c.type==='call'?sd:-sd);
     fresh.push({t:Date.now(),c,dv,prem,sd,dir,unus:c.vol>c.oi&&c.oi>0});
@@ -248,7 +256,7 @@ function render(){
   $('method').textContent=(Math.round(share*100))+'% من الأموال المرصودة صعودية · '+(T.sided?'حسب جانب التنفيذ: كول عند Ask + بوت عند Bid = صعودي، والعكس هبوطي (منذ فتح التطبيق)':'حسب علاوة الكول مقابل البوت لليوم (جانب التنفيذ غير متاح بعد)');
   $('bUp').style.width=share*100+'%';$('bDn').style.width=(1-share)*100+'%';
   $('lUp').textContent=money(T.up);$('lDn').textContent=money(T.dn);
-  $('kS').textContent=S.spot?'$'+S.spot.toFixed(2):'—';$('kC').textContent=money(T.cp);$('kP').textContent=money(T.pp);
+  $('kS').textContent=S.spot?(S.spotEst?'≈ ':'')+'$'+S.spot.toFixed(2):'—';$('kSl').textContent=S.spotEst?'سعر السهم (تقديري من الأوبشن)':'سعر السهم';$('kC').textContent=money(T.cp);$('kP').textContent=money(T.pp);
   $('kR').textContent=T.cv?(T.pv/T.cv).toFixed(2):'—';
   views[cfg.tab]();
 }
@@ -259,7 +267,7 @@ const views={
   tape(){
     const rows=S.tape.filter(f=>f.prem>=cfg.minp).slice(0,80);
     $('view').innerHTML=rows.length?rows.map(f=>`<div class="row">${tagOf(f.dir)}<div><div class="c">${cname(f.c)}${f.sweep?`<span class="tag sw">Sweep ×${f.ex.size}</span>`:''}${f.unus?' · <b>غير معتاد</b>':''}</div><div class="m"><span class="n">${f.dv.toLocaleString('en')}</span> عقد × <span class="n">$${(+(f.px||f.c.last||f.c.px)).toFixed(2)}</span> · ${sideTxt(f.sd)} · <span class="n">${new Date(f.t).toLocaleTimeString('en-GB',{hour:'2-digit',minute:'2-digit',second:'2-digit'})}</span></div></div><div class="p n">${money(f.prem)}</div></div>`).join('')
-      :WS.ok?`<div class="empty">البث متصل. تظهر هنا كل صفقة فوق <span class="n">${money(cfg.minp)}</span> لحظة تنفيذها${WS.mode==='dl'?' (بتأخير 15 دقيقة)':''}.</div>`:`<div class="empty">الشريط يُبنى من الفرق بين كل تحديث والذي قبله. انتظر التحديث القادم (كل ${cfg.ref} ثانية) لظهور الصفقات الجديدة فوق <span class="n">${money(cfg.minp)}</span>.</div>`;
+      :WS.ok&&WS.n>0?`<div class="empty">البث متصل. تظهر هنا كل صفقة فوق <span class="n">${money(cfg.minp)}</span> لحظة تنفيذها${WS.mode==='dl'?' (بتأخير 15 دقيقة)':''}.</div>`:`<div class="empty">الشريط يُبنى من الفرق بين كل تحديث والذي قبله. انتظر التحديث القادم (كل ${cfg.ref} ثانية) لظهور الصفقات الجديدة فوق <span class="n">${money(cfg.minp)}</span>.</div>`;
   },
   top(){
     const rows=[...S.chain].map(c=>({c,p:c.vol*c.px*100})).sort((a,b)=>b.p-a.p).slice(0,30);
@@ -322,7 +330,7 @@ function wsNext(){
     for(const m of arr){
       if(m.ev==='status'){
         const st=String(m.status||'')+' '+String(m.message||'');
-        if(/auth_success/.test(st)){authed=true;WS.ok=true;WS.mode=mode;WS.note='';wsSubscribe();statusLine()}
+        if(/auth_success/.test(st)){authed=true;WS.ok=true;WS.since=Date.now();setTimeout(()=>{if(g===WS.gen)statusLine()},46000);WS.mode=mode;WS.note='';wsSubscribe();statusLine()}
         else if(/fail|error|not.?authori|denied|max_connections/i.test(st)){WS.ok=false;s.onclose=null;try{s.close()}catch{}if(/max_connections/i.test(st))WS.note='المفتاح مستخدم في اتصال آخر (أغلق التطبيق في الأجهزة الأخرى)';wsNext();return}
       }else if(m.ev==='T')onTrade(m);else if(m.ev==='Q')S.q[m.sym]={bid:+m.bp,ask:+m.ap};
     }
@@ -358,7 +366,8 @@ function onTrade(m){
 /* ---------- loop ---------- */
 function statusLine(){
   if(!cfg.key){setStatus(`وضع تجريبي ببيانات محاكاة (ليست أسعار السوق) · أضف مفتاح API من الإعدادات ⚙ · ${S.tm}`,'');return}
-  if(WS.ok)setStatus(`${WS.mode==='rt'?'بث لحظي':'بث متأخر 15 دقيقة'} · ${WS.n.toLocaleString('en')} صفقة · ${S.chain.length} عقد · لقطة السلسلة ${S.tm}`,'live');
+  if(WS.ok&&WS.n===0&&Date.now()-WS.since>45000)setStatus(`بيانات حقيقية بالتحديث الدوري · ${S.chain.length} عقد · آخر تحديث ${S.tm} · خطتك لا تشمل بث الصفقات`,'live');
+  else if(WS.ok)setStatus(`${WS.mode==='rt'?'بث لحظي':'بث متأخر 15 دقيقة'} · ${WS.n.toLocaleString('en')} صفقة · ${S.chain.length} عقد · لقطة السلسلة ${S.tm}`,'live');
   else setStatus(`بيانات حقيقية بالتحديث الدوري · ${S.chain.length} عقد · آخر تحديث ${S.tm}${WS.note?' · '+WS.note:''}`,'live');
 }
 function setStatus(txt,cls){$('st').textContent=txt;$('dot').className='dot'+(cls?' '+cls:'')}
@@ -368,7 +377,7 @@ async function refresh(first){
     let r;
     if(cfg.key){r=await loadLive(cfg.t)}
     else{if(!S.demo||S.demo.t!==cfg.t){S.demo=demoInit(cfg.t);S.demo.t=cfg.t}r=first?{chain:S.demo.chain.map(c=>({...c})),spot:S.demo.spot}:demoTick(S.demo)}
-    S.chain=r.chain;S.spot=r.spot;S.byId={};for(const c of r.chain)S.byId[c.id]=c;
+    S.chain=r.chain;S.spot=r.spot;S.spotEst=!!r.est;S.byId={};for(const c of r.chain)S.byId[c.id]=c;
     ingest(r.chain,first);render();wsSubscribe();
     S.tm=new Date().toLocaleTimeString('en-GB',{hour:'2-digit',minute:'2-digit',second:'2-digit'});statusLine();
   }catch(e){
